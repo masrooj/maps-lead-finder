@@ -194,6 +194,25 @@ function wireSettingsOnce() {
     }
   });
 
+  $('backfillFollowUpSentFlagsBtn') && $('backfillFollowUpSentFlagsBtn').addEventListener('click', async () => {
+    const ok = await uiConfirm({
+      title: 'Update +3 / +7 sent flags?',
+      message:
+        'Checks contacted leads for existing +3 / +7 send evidence (ladder kind, activities) and sets the sent flags. Already-true flags are left alone.',
+      confirmLabel: 'Update sent flags',
+    });
+    if (!ok) return;
+    try {
+      const res = await api('/api/sales/prospects/backfill-follow-up-sent-flags', { method: 'POST', body: {} });
+      toast(
+        `Sent flags · +3 set ${res.set_follow_up_3_sent || 0} · +7 set ${res.set_follow_up_7_sent || 0} · unchanged ${res.skipped_unchanged || 0}`,
+      );
+      refreshRegisteredPanel('contactQueue').catch(() => {});
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+
   $('saveFollowUpReminders') && $('saveFollowUpReminders').addEventListener('click', async () => {
     try {
       const emailOn = !!($('followUpEmailReminders') && $('followUpEmailReminders').checked);

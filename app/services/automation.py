@@ -977,18 +977,23 @@ def backfill_due_contacted_to_plus3(
     }
 
 
-def plus3_follow_up_was_sent(db, business_id: int) -> bool:
-    """True when there is evidence of a post-cold follow-up confirm (required before +7).
+def _activity_summary_mentions(db, business_id: int, needle: str) -> bool:
+    n = int(
+        db.scalar(
+            select(func.count())
+            .select_from(Activity)
+            .where(
+                Activity.business_id == business_id,
+                Activity.summary.ilike(f"%{needle}%"),
+            )
+        )
+        or 0
+    )
+    return n > 0
 
-    Signals (any one is enough):
-      - follow_up_3_sent flag
-      - 2+ outreach_sent activities (cold + follow-up on a new/same channel with record_send)
-      - 2+ ActivityLog confirmed_sent (Discover confirm path, incl. same-channel reconfirm)
-      - 1+ outreach_sent and a Sales reconfirm note ("Updated after …")
-    """
-    b = db.get(Business, business_id)
-    if b and bool(getattr(b, "follow_up_3_sent", False)):
-        return True
+
+def _plus3_send_activity_evidence(db, business_id: int) -> bool:
+    """Activity/log evidence of a post-cold follow-up confirm (ignores flags)."""
     outreach = int(
         db.scalar(
             select(func.count())
@@ -1029,7 +1034,106 @@ def plus3_follow_up_was_sent(db, business_id: int) -> bool:
         )
         or 0
     )
-    return outreach >= 1 and notes >= 1
+    if outreach >= 1 and notes >= 1:
+        return True
+    return _activity_summary_mentions(db, business_id, "Follow-up +3")
+
+
+def plus3_follow_up_was_sent(db, business_id: int) -> bool:
+    """True when there is evidence of a post-cold follow-up confirm (required before +7).
+
+    Signals (any one is enough):
+      - follow_up_3_sent flag
+      - ladder kind past +3 (plus7 / ladder_complete / not_engaged)
+      - 2+ outreach_sent / confirmed_sent / reconfirm note
+      - activity summary mentioning Follow-up +3
+    """
+    b = db.get(Business, business_id)
+    if b and bool(getattr(b, "follow_up_3_sent", False)):
+        return True
+    if b:
+        kind = (getattr(b, "follow_up_kind", None) or "").strip().lower()
+        if kind in _PLUS7_KINDS or kind in (_LADDER_COMPLETE_KIND, _NOT_ENGAGED_KIND):
+            return True
+        if bool(getattr(b, "follow_up_7_sent", False)):
+            return True
+    return _plus3_send_activity_evidence(db, business_id)
+
+
+def plus7_follow_up_was_sent(db, business_id: int) -> bool:
+    """True when there is evidence of a +7 follow-up confirm-sent."""
+    b = db.get(Business, business_id)
+    if b and bool(getattr(b, "follow_up_7_sent", False)):
+        return True
+    if b:
+        kind = (getattr(b, "follow_up_kind", None) or "").strip().lower()
+        if kind in (_LADDER_COMPLETE_KIND, _NOT_ENGAGED_KIND):
+            return True
+        if getattr(b, "pipeline_stage_id", None):
+            st = db.get(PipelineStage, b.pipeline_stage_id)
+            if st and (st.slug or "") == "not_engaged":
+                return True
+    return _activity_summary_mentions(db, business_id, "Follow-up +7")
+
+
+def backfill_follow_up_sent_flags(
+    db, *, product_line: Optional[str] = None, limit: int = 5000
+) -> dict:
+    """Set follow_up_3_sent / follow_up_7_sent from existing ladder evidence.
+
+    One-shot for leads that already sent +3/+7 before flags existed.
+    Never clears a true flag.
+    """
+    q = select(Business).where(
+        Business.contacted.is_(True),
+        or_(Business.lost.is_(False), Business.lost.is_(None)),
+        or_(Business.archived.is_(False), Business.archived.is_(None)),
+    )
+    if product_line:
+        q = q.where(Business.product_line == product_line.upper())
+    rows = db.scalars(q.limit(max(1, min(int(limit), 10000)))).all()
+    set_plus3 = 0
+    set_plus7 = 0
+    skipped = 0
+    samples: list[dict] = []
+    for b in rows:
+        want3 = plus3_follow_up_was_sent(db, b.id)
+        want7 = plus7_follow_up_was_sent(db, b.id)
+        # +7 evidence implies +3 was also sent on the ladder
+        if want7:
+            want3 = True
+        changed = False
+        if want3 and not bool(getattr(b, "follow_up_3_sent", False)):
+            b.follow_up_3_sent = True
+            set_plus3 += 1
+            changed = True
+        if want7 and not bool(getattr(b, "follow_up_7_sent", False)):
+            b.follow_up_7_sent = True
+            set_plus7 += 1
+            changed = True
+        if changed:
+            b.updated_at = _utcnow()
+            if len(samples) < 25:
+                samples.append(
+                    {
+                        "id": b.id,
+                        "name": b.name,
+                        "follow_up_kind": (getattr(b, "follow_up_kind", None) or "").strip(),
+                        "follow_up_3_sent": bool(b.follow_up_3_sent),
+                        "follow_up_7_sent": bool(b.follow_up_7_sent),
+                    }
+                )
+        else:
+            skipped += 1
+    db.commit()
+    return {
+        "ok": True,
+        "scanned": len(rows),
+        "set_follow_up_3_sent": set_plus3,
+        "set_follow_up_7_sent": set_plus7,
+        "skipped_unchanged": skipped,
+        "sample": samples,
+    }
 
 
 def demote_plus7_missing_plus3_send(

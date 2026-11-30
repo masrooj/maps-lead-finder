@@ -465,3 +465,71 @@ def test_not_engaged_mark_engaged_and_lost(auth_client):
         assert db.get(PipelineStage, b_e.pipeline_stage_id).slug == "engaged"
         assert db.get(PipelineStage, b_l.pipeline_stage_id).slug == "lost"
         assert b_l.lost is True
+
+
+def test_backfill_follow_up_sent_flags(auth_client):
+    """Legacy leads past +3/+7 get flags set from kind/activity; cold-only stays unset."""
+    plus7 = _lead(
+        place_id=f"qa/ladder-flags-p7-{time.time_ns()}",
+        name="Plus7 No Flags",
+        contacted=True,
+        email_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="plus7",
+        follow_up_3_sent=False,
+        follow_up_7_sent=False,
+        last_contacted_at=datetime.now(timezone.utc) - timedelta(days=5),
+        next_follow_up_at=datetime.now(timezone.utc) - timedelta(days=1),
+    )
+    done = _lead(
+        place_id=f"qa/ladder-flags-done-{time.time_ns()}",
+        name="Ladder Complete No Flags",
+        contacted=True,
+        email_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="ladder_complete",
+        follow_up_3_sent=False,
+        follow_up_7_sent=False,
+        last_contacted_at=datetime.now(timezone.utc) - timedelta(days=2),
+        next_follow_up_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    cold = _lead(
+        place_id=f"qa/ladder-flags-cold-{time.time_ns()}",
+        name="Cold Only",
+        contacted=True,
+        email_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="plus3",
+        follow_up_3_sent=False,
+        follow_up_7_sent=False,
+        last_contacted_at=datetime.now(timezone.utc),
+        next_follow_up_at=datetime.now(timezone.utc) + timedelta(days=3),
+    )
+    with SessionLocal() as db:
+        db.add(
+            Activity(
+                business_id=cold,
+                activity_type="outreach_sent",
+                channel="email",
+                summary="cold only",
+            )
+        )
+        db.commit()
+
+    r = auth_client.post("/api/sales/prospects/backfill-follow-up-sent-flags")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("ok") is True
+    assert body.get("set_follow_up_3_sent", 0) >= 2
+    assert body.get("set_follow_up_7_sent", 0) >= 1
+
+    with SessionLocal() as db:
+        b7 = db.get(Business, plus7)
+        b_done = db.get(Business, done)
+        b_cold = db.get(Business, cold)
+        assert b7.follow_up_3_sent is True
+        assert b7.follow_up_7_sent is not True
+        assert b_done.follow_up_3_sent is True
+        assert b_done.follow_up_7_sent is True
+        assert b_cold.follow_up_3_sent is not True
+        assert b_cold.follow_up_7_sent is not True

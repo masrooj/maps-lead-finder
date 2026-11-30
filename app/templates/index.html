@@ -704,6 +704,13 @@
                 </div>
                 <button type="button" class="primary" id="demotePlus7MissingPlus3Btn">Fix +7 → +3</button>
               </div>
+              <div class="settings-ops-row">
+                <div>
+                  <strong>Backfill +3 / +7 sent flags</strong>
+                  <p class="hint">For leads that already sent Follow-up +3 or +7 before flags existed — checks ladder kind / activity and sets <code>follow_up_3_sent</code> / <code>follow_up_7_sent</code>. Never clears a flag.</p>
+                </div>
+                <button type="button" class="primary" id="backfillFollowUpSentFlagsBtn">Update sent flags</button>
+              </div>
               <div class="settings-ops-block">
                 <strong>Currency</strong>
                 <p class="hint">Default for new prospects is <strong>USD</strong>. Bulk-convert source → target. Per-prospect overrides stay on the drawer Sales tab.</p>

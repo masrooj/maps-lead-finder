@@ -48,6 +48,7 @@ def test_openapi_has_bearer_and_feature_tags(client):
         "/api/sales/dashboard/queues",
         "/api/sales/prospects/backfill-due-plus3",
         "/api/sales/prospects/demote-plus7-missing-plus3",
+        "/api/sales/prospects/backfill-follow-up-sent-flags",
         "/api/sales/templates/ensure-defaults",
     ):
         assert needed in paths, f"missing OpenAPI path {needed}"

@@ -2812,6 +2812,25 @@ def sales_demote_plus7_missing_plus3(
     )
 
 
+@router.post("/prospects/backfill-follow-up-sent-flags", tags=["pipeline"])
+def sales_backfill_follow_up_sent_flags(
+    product_line: str = "STANDALONE",
+    _user: str = Depends(require_user),
+    db=Depends(get_db),
+):
+    """Set follow_up_3_sent / follow_up_7_sent from existing ladder evidence.
+
+    For leads that already sent +3/+7 before flags existed. Never clears true flags.
+    """
+    from app.services.authz import get_user_by_email, require_role
+    from app.services.automation import backfill_follow_up_sent_flags
+
+    actor = get_user_by_email(db, _user)
+    require_role(actor, "owner", "sales")
+    pl = (product_line or "STANDALONE").strip().upper() or "STANDALONE"
+    return backfill_follow_up_sent_flags(db, product_line=pl)
+
+
 @router.post("/templates/ensure-defaults", tags=["pipeline"])
 def sales_ensure_default_templates(_user: str = Depends(require_user), db=Depends(get_db)):
     """Idempotent seed of soft openers + Day 3 / Day 7 follow-up templates (live-safe)."""

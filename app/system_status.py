@@ -85,7 +85,6 @@ def classify_db_error(exc: BaseException) -> SystemIssue:
     host = database_host_label()
 
     if "exceeded the quota" in low or ("quota" in low and "upgrade your plan" in low):
-        provider = "Neon" if "neon.tech" in host.lower() else "your Postgres provider"
         return SystemIssue(
             code="db_quota_exceeded",
             title="Database quota exceeded",
@@ -94,8 +93,8 @@ def classify_db_error(exc: BaseException) -> SystemIssue:
                 "or project has exceeded its plan limits."
             ),
             hint=(
-                f"Open the {provider} console (Billing / Usage), free capacity or upgrade the plan, "
-                f"confirm {host} accepts connections, then redeploy."
+                "Open your Postgres provider console (Billing / Usage), free capacity or upgrade "
+                f"the plan, confirm {host} accepts connections, then redeploy."
             ),
             detail=detail,
             status=503,
