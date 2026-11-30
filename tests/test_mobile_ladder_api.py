@@ -77,6 +77,8 @@ def test_sales_confirm_sent_returns_ladder_fields(client):
     )
     assert r2.status_code == 200, r2.text
     assert r2.json().get("follow_up_kind") == "plus7"
+    assert r2.json().get("follow_up_3_sent") is True
+    assert r2.json().get("follow_up_step_sent") == "plus3"
 
     r3 = client.post(
         f"/api/sales/prospects/{bid}/confirm-sent",
@@ -86,6 +88,8 @@ def test_sales_confirm_sent_returns_ladder_fields(client):
     assert r3.status_code == 200, r3.text
     assert r3.json().get("follow_up_kind") == "ladder_complete"
     assert r3.json().get("ladder_complete") is True
+    assert r3.json().get("follow_up_7_sent") is True
+    assert r3.json().get("follow_up_step_sent") == "plus7"
 
 
 def test_sales_mark_engaged_clears_ladder_in_prospect(client):

@@ -57,6 +57,23 @@ export function markEngaged(id, noteOrOpts = '', customerResponse = '') {
   return api('/api/sales/prospects/' + id + '/mark-engaged', { method: 'POST', body });
 }
 
+/** POST /api/sales/prospects/{id}/mark-lost — requires lost_reason. */
+export function markLost(id, lostReasonOrOpts = '', note = '') {
+  const body = {};
+  if (lostReasonOrOpts && typeof lostReasonOrOpts === 'object') {
+    if (lostReasonOrOpts.lost_reason && String(lostReasonOrOpts.lost_reason).trim()) {
+      body.lost_reason = String(lostReasonOrOpts.lost_reason).trim();
+    }
+    if (lostReasonOrOpts.note && String(lostReasonOrOpts.note).trim()) {
+      body.note = String(lostReasonOrOpts.note).trim();
+    }
+  } else {
+    if (lostReasonOrOpts && String(lostReasonOrOpts).trim()) body.lost_reason = String(lostReasonOrOpts).trim();
+    if (note && String(note).trim()) body.note = String(note).trim();
+  }
+  return api('/api/sales/prospects/' + id + '/mark-lost', { method: 'POST', body });
+}
+
 /** POST /api/sales/prospects/{id}/mark-for-contact — Discover / All → To contact. */
 export function markForContact(id, marked = true) {
   return api('/api/sales/prospects/' + id + '/mark-for-contact', {
@@ -77,4 +94,11 @@ export function isEngaged(b) {
   if (!b) return false;
   if (b.engaged) return true;
   return !!(b.stage && b.stage.slug === 'engaged');
+}
+
+export function isNotEngaged(b) {
+  if (!b || isEngaged(b)) return false;
+  if (b.not_engaged) return true;
+  if (String(b.follow_up_kind || '').trim().toLowerCase() === 'not_engaged') return true;
+  return !!(b.stage && b.stage.slug === 'not_engaged');
 }

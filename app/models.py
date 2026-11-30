@@ -78,7 +78,9 @@ class Business(Base):
     ready_for_contact: Mapped[bool] = mapped_column(Boolean, default=False)
     outreach_channel: Mapped[str] = mapped_column(String(40), default="")  # whatsapp | instagram | email
     ig_ready_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    follow_up_kind: Mapped[str] = mapped_column(String(40), default="")  # call_today | scheduled | ""
+    follow_up_kind: Mapped[str] = mapped_column(String(40), default="")  # call_today | plus3 | plus7 | ladder_complete | not_engaged | ""
+    follow_up_3_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    follow_up_7_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     cannot_contact: Mapped[bool] = mapped_column(Boolean, default=False)
     cannot_contact_via: Mapped[str] = mapped_column(String(40), default="")  # whatsapp | instagram | both

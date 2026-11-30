@@ -19,6 +19,7 @@ const BUCKETS = [
   { key: 'contacted', label: 'Contacted', goto: 'contactQueue:contacted' },
   { key: 'plus3', label: 'Follow-up +3', goto: 'contactQueue:plus3' },
   { key: 'plus7', label: 'Follow-up +7', goto: 'contactQueue:plus7' },
+  { key: 'not_engaged', label: 'Not engaged', goto: 'contactQueue:not_engaged' },
   { key: 'engaged', label: 'Engaged', goto: 'contactQueue:engaged' },
   { key: 'booking', label: 'Has booking', goto: 'contactQueue:booking' },
   { key: 'cannot', label: "Can't contact", goto: 'contactQueue:cannot' },

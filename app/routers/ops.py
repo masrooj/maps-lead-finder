@@ -476,7 +476,7 @@ def cron_follow_up_reminders_post(
     dry_run: bool = False,
     db=Depends(get_db),
 ):
-    """Promote due Contacted → Follow-up +3/+7, close ladder grace → Lost, digest (SMTP).
+    """Promote due Contacted → Follow-up +3/+7, close ladder grace → Not engaged, digest (SMTP).
 
     Schedule daily. Auth: X-Cron-Secret or Authorization Bearer when CRON_SECRET set.
     """

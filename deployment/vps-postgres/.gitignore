@@ -1,0 +1,6 @@
+.env.vps
+certs/*
+backups/*
+scripts/__pycache__/
+!certs/.gitkeep
+!backups/.gitkeep

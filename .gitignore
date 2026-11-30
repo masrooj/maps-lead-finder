@@ -27,3 +27,6 @@ uploads/demos/*
 # Local deploy backups / URLs (support plane sibling)
 .deploy/
 docs/qa/
+
+database-backup/
+database-migration-audit/

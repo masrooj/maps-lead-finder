@@ -386,6 +386,7 @@
         <button type="button" role="tab" data-cq-tab="contacted" aria-selected="false">Contacted <span class="tab-count" id="contactQueueContactedCount">0</span></button>
         <button type="button" role="tab" data-cq-tab="plus3" aria-selected="false" title="Only when follow-up due date has passed">Follow-up +3 <span class="tab-count" id="contactQueuePlus3Count">0</span></button>
         <button type="button" role="tab" data-cq-tab="plus7" aria-selected="false" title="Only when follow-up due date has passed">Follow-up +7 <span class="tab-count" id="contactQueuePlus7Count">0</span></button>
+        <button type="button" role="tab" data-cq-tab="not_engaged" aria-selected="false" title="After +7 sent and 3 days with no reply">Not engaged <span class="tab-count" id="contactQueueNotEngagedCount">0</span></button>
         <button type="button" role="tab" data-cq-tab="engaged" aria-selected="false">Engaged <span class="tab-count" id="contactQueueEngagedCount">0</span></button>
         <button type="button" role="tab" data-cq-tab="booking" aria-selected="false">Has booking <span class="tab-count" id="contactQueueBookingCount">0</span></button>
         <button type="button" role="tab" data-cq-tab="cannot" aria-selected="false">Can't contact <span class="tab-count" id="contactQueueCannotCount">0</span></button>
@@ -695,6 +696,13 @@
                   <p class="hint">Move already-due Contacted cards into Follow-up +3 and seed Day 3 / Day 7 templates.</p>
                 </div>
                 <button type="button" class="primary" id="backfillDuePlus3Btn">Move due → +3</button>
+              </div>
+              <div class="settings-ops-row">
+                <div>
+                  <strong>+7 without +3 send → +3</strong>
+                  <p class="hint">If Follow-up +7 never had a +3 confirm-sent, move those leads back to Follow-up +3. Leaves real +7 and ladder-complete alone.</p>
+                </div>
+                <button type="button" class="primary" id="demotePlus7MissingPlus3Btn">Fix +7 → +3</button>
               </div>
               <div class="settings-ops-block">
                 <strong>Currency</strong>

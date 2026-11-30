@@ -1,6 +1,7 @@
 """Database engine, session, and numbered SQL migrations (Postgres only)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -11,13 +12,32 @@ from app.config import DATABASE_URL
 if DATABASE_URL.lower().startswith("sqlite:"):
     raise RuntimeError("SQLite is disabled — use Postgres DATABASE_URL")
 
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return default
+
+
 engine = create_engine(
     DATABASE_URL,
-    # pool_pre_ping issues SELECT 1 per checkout — billed as a Prisma operation.
-    pool_pre_ping=False,
-    pool_size=5,
-    max_overflow=5,
-    pool_recycle=300,
+    # Keep defaults backward compatible; tune per-environment with APP_DB_POOL_* env vars.
+    pool_pre_ping=_env_bool("APP_DB_POOL_PRE_PING", False),
+    pool_size=_env_int("APP_DB_POOL_SIZE", 5),
+    max_overflow=_env_int("APP_DB_POOL_MAX_OVERFLOW", 5),
+    pool_recycle=_env_int("APP_DB_POOL_RECYCLE_SECONDS", 300),
+    pool_timeout=_env_int("APP_DB_POOL_TIMEOUT_SECONDS", 30),
 )
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -33,7 +53,17 @@ def sql_statements(script: str) -> list[str]:
     return [part.strip() for part in "\n".join(lines).split(";") if part.strip()]
 
 
-def apply_migrations() -> None:
+def apply_migrations() -> dict[str, list[str]]:
+    """Apply numbered SQL migrations in filename order.
+
+    Returns:
+        {"already_applied": [...], "applied_now": [...], "pending_after": [...]}
+
+    Notes:
+    - Each migration file is executed in one DB transaction via engine.begin().
+    - On any SQL error, that migration transaction is rolled back and execution stops.
+    - A migration is recorded in schema_migrations only after all its statements succeed.
+    """
     try:
         MIGRATIONS_DIR.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -48,27 +78,34 @@ def apply_migrations() -> None:
                 "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
             )
         )
+
+    files = [path.name for path in sorted(MIGRATIONS_DIR.glob("*.sql"))]
+    with engine.connect() as conn:
         applied = {row[0] for row in conn.execute(text("SELECT version FROM schema_migrations"))}
-        for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-            if path.name in applied:
-                continue
-            for statement in sql_statements(path.read_text(encoding="utf-8")):
-                try:
-                    conn.execute(text(statement))
-                except Exception as e:
-                    msg = str(e).lower()
-                    if (
-                        "duplicate column" in msg
-                        or "already exists" in msg
-                        or "no such table" in msg
-                        or "does not exist" in msg
-                    ):
-                        continue
-                    raise
+
+    already_applied = [name for name in files if name in applied]
+    applied_now: list[str] = []
+
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if path.name in applied:
+            continue
+        statements = sql_statements(path.read_text(encoding="utf-8"))
+        with engine.begin() as conn:
+            for statement in statements:
+                conn.execute(text(statement))
             conn.execute(
                 text("INSERT INTO schema_migrations (version) VALUES (:version)"),
                 {"version": path.name},
             )
+        applied_now.append(path.name)
+        applied.add(path.name)
+
+    pending_after = [name for name in files if name not in applied]
+    return {
+        "already_applied": already_applied,
+        "applied_now": applied_now,
+        "pending_after": pending_after,
+    }
 
 
 def migration_status() -> dict:

@@ -82,8 +82,10 @@ def infer_slug_from_flags(b: Business) -> str:
         kind = (getattr(b, "follow_up_kind", None) or "").strip().lower()
         if kind == "call_today":
             return "contacted"
+        if kind == "not_engaged":
+            return "not_engaged"
         if kind == "ladder_complete":
-            # Reply grace after +7 — stay on Follow-up +7 until auto-Lost / Engaged
+            # Reply grace after +7 — stay on Follow-up +7 until Not engaged / Engaged
             return "follow_up_7"
         due = getattr(b, "next_follow_up_at", None)
         from app.services.automation import days_since_last_contact, follow_up_target_slug
@@ -293,6 +295,7 @@ def move_stage(
         "follow_up",
         "follow_up_3",
         "follow_up_7",
+        "not_engaged",
         "engaged",
         "qualified",
         "demo_scheduled",

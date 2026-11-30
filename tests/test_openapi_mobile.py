@@ -38,6 +38,7 @@ def test_openapi_has_bearer_and_feature_tags(client):
         "/api/sales/prospects/{business_id}/same-contact-siblings",
         "/api/sales/prospects/{business_id}/ig-awaiting-follow-back",
         "/api/sales/prospects/{business_id}/mark-engaged",
+        "/api/sales/prospects/{business_id}/mark-lost",
         "/api/sales/prospects/{business_id}/mark-for-contact",
         "/api/sales/prospects/bulk-mark-for-contact",
         "/api/sales/prospects/{business_id}/confirm-sent",
@@ -46,6 +47,7 @@ def test_openapi_has_bearer_and_feature_tags(client):
         "/api/sales/prospects/{business_id}/demote-to-contact",
         "/api/sales/dashboard/queues",
         "/api/sales/prospects/backfill-due-plus3",
+        "/api/sales/prospects/demote-plus7-missing-plus3",
         "/api/sales/templates/ensure-defaults",
     ):
         assert needed in paths, f"missing OpenAPI path {needed}"

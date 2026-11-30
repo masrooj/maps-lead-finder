@@ -138,9 +138,15 @@ def prospect_sales_dict(b: Business, stage=None, db=None) -> dict:
         "last_contacted_at": _iso(getattr(b, "last_contacted_at", None)),
         "next_follow_up_at": _iso(getattr(b, "next_follow_up_at", None)),
         "follow_up_kind": kind,
+        "follow_up_3_sent": bool(getattr(b, "follow_up_3_sent", False)),
+        "follow_up_7_sent": bool(getattr(b, "follow_up_7_sent", False)),
         "follow_up_badge": follow_up_badge(b),
         "ladder_complete": kind == "ladder_complete",
         "engaged": bool(stage and getattr(stage, "slug", "") == "engaged"),
+        "not_engaged": bool(
+            (stage and getattr(stage, "slug", "") == "not_engaged")
+            or kind == "not_engaged"
+        ),
         "customer_response": (getattr(b, "customer_response", None) or "").strip(),
         **ig_warm_payload(b),
         **cannot_contact_payload(b),
@@ -343,8 +349,10 @@ def sales_pipeline(
     # (missing follow_up_3, or legacy "Identified" label for to_contact).
     stages = list_stages(db, product_line.upper())
     to_contact = next((s for s in stages if s.slug == "to_contact"), None)
-    needs_seed = (not any(s.slug == "follow_up_3" for s in stages)) or (
-        to_contact is not None and (to_contact.name or "") == "Identified"
+    needs_seed = (
+        (not any(s.slug == "follow_up_3" for s in stages))
+        or (not any(s.slug == "not_engaged" for s in stages))
+        or (to_contact is not None and (to_contact.name or "") == "Identified")
     )
     if needs_seed:
         try:
@@ -690,6 +698,11 @@ class MarkEngagedBody(BaseModel):
     customer_response: str = ""
 
 
+class MarkLostBody(BaseModel):
+    lost_reason: str = ""
+    note: str = ""
+
+
 class MarkForContactBody(BaseModel):
     marked: bool = True
 
@@ -997,6 +1010,37 @@ def sales_bulk_mark_for_contact(
     return {"ok": True, "updated": len(results), "marked": bool(body.marked), "prospects": results}
 
 
+@router.post("/prospects/{business_id}/mark-lost", tags=["pipeline"])
+def sales_mark_lost(
+    business_id: int,
+    body: MarkLostBody,
+    _user: str = Depends(require_user),
+    db=Depends(get_db),
+):
+    """Mark Lost (Not engaged tab / manual) — requires lost_reason."""
+    from app.models import PipelineStage
+    from app.services.authz import get_user_by_email, require_role
+    from app.services.automation import mark_lost
+
+    actor = get_user_by_email(db, _user)
+    require_role(actor, "owner", "sales")
+    b = db.get(Business, business_id)
+    if not b:
+        raise HTTPException(404, "Prospect not found")
+    try:
+        result = mark_lost(
+            db,
+            b,
+            actor_id=actor.id if actor else None,
+            lost_reason=body.lost_reason or "",
+            note=body.note or "",
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    stage = db.get(PipelineStage, b.pipeline_stage_id) if b.pipeline_stage_id else None
+    return {**result, "prospect": prospect_sales_dict(b, stage, db=db)}
+
+
 @router.post("/prospects/{business_id}/mark-engaged", tags=["pipeline"])
 def sales_mark_engaged(
     business_id: int,
@@ -1125,6 +1169,9 @@ def sales_confirm_sent(
         "next_follow_up_at": _iso(getattr(b, "next_follow_up_at", None)),
         "last_contacted_at": _iso(getattr(b, "last_contacted_at", None)),
         "follow_up_kind": kind,
+        "follow_up_step_sent": (ladder_result or {}).get("follow_up_step_sent") or "",
+        "follow_up_3_sent": bool(getattr(b, "follow_up_3_sent", False)),
+        "follow_up_7_sent": bool(getattr(b, "follow_up_7_sent", False)),
         "follow_up_badge": follow_up_badge(b),
         "ladder_complete": bool((ladder_result or {}).get("ladder_complete")) or kind == "ladder_complete",
         "prospect": prospect_sales_dict(b, stage, db=db),
@@ -2290,6 +2337,15 @@ def _cq_is_engaged(lead: dict) -> bool:
     return (stage.get("slug") or "") == "engaged"
 
 
+def _cq_is_not_engaged(lead: dict) -> bool:
+    if lead.get("not_engaged"):
+        return True
+    if str(lead.get("follow_up_kind") or "").strip().lower() == "not_engaged":
+        return True
+    stage = lead.get("stage") or {}
+    return (stage.get("slug") or "") == "not_engaged"
+
+
 def _cq_is_lined_up(lead: dict) -> bool:
     """Promoted ready but not yet sendable (warm wait / follow-back)."""
     if not lead.get("ready_for_contact"):
@@ -2401,12 +2457,19 @@ def _filter_contact_queue_leads(
     out = []
     for lead in leads:
         engaged = _cq_is_engaged(lead)
+        not_engaged = _cq_is_not_engaged(lead)
 
         if tab == "engaged":
             if engaged:
                 out.append(lead)
             continue
+        if tab == "not_engaged":
+            if not_engaged and not engaged:
+                out.append(lead)
+            continue
         if engaged and tab not in ("", "all"):
+            continue
+        if not_engaged and tab not in ("", "all"):
             continue
 
         if tab == "selected":
@@ -2622,6 +2685,7 @@ _GEO_COUNT_BUCKETS = (
     "contacted",
     "plus3",
     "plus7",
+    "not_engaged",
     "engaged",
     "booking",
     "cannot",
@@ -2724,6 +2788,28 @@ def sales_backfill_due_plus3(
         db, product_line=pl, actor_id=actor.id if actor else None
     )
     return {**result, "templates": templates}
+
+
+@router.post("/prospects/demote-plus7-missing-plus3", tags=["pipeline"])
+def sales_demote_plus7_missing_plus3(
+    product_line: str = "STANDALONE",
+    _user: str = Depends(require_user),
+    db=Depends(get_db),
+):
+    """Plus7 leads with no +3 confirm-sent evidence → Follow-up +3 (kind + column).
+
+    Safe one-shot cleanup when calendar age wrongly left kind=plus7 without a +3 send.
+    Leaves legitimate plus7 (2+ confirms) and ladder_complete alone.
+    """
+    from app.services.authz import get_user_by_email, require_role
+    from app.services.automation import demote_plus7_missing_plus3_send
+
+    actor = get_user_by_email(db, _user)
+    require_role(actor, "owner", "sales")
+    pl = (product_line or "STANDALONE").strip().upper() or "STANDALONE"
+    return demote_plus7_missing_plus3_send(
+        db, product_line=pl, actor_id=actor.id if actor else None
+    )
 
 
 @router.post("/templates/ensure-defaults", tags=["pipeline"])

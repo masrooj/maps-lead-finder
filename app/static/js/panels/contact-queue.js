@@ -40,8 +40,10 @@ import {
   fetchSameContactSiblings,
   isAlreadyConnected,
   isEngaged,
+  isNotEngaged,
   markAlreadyConnected,
   markEngaged,
+  markLost,
   setIgAwaitingFollowBack,
 } from '../features/already-connected.js';
 import { leadHasBooking as sharedLeadHasBooking } from '../features/lead-workflow.js';
@@ -211,7 +213,7 @@ export function scrollContactQueueTop() {
 }
 
 const CQ_TABS = new Set([
-  'all', 'selected', 'lined_up', 'ready', 'contacted', 'plus3', 'plus7', 'engaged', 'booking', 'cannot', 'connected',
+  'all', 'selected', 'lined_up', 'ready', 'contacted', 'plus3', 'plus7', 'not_engaged', 'engaged', 'booking', 'cannot', 'connected',
 ]);
 
 export function setContactQueueTab(tab) {
@@ -336,10 +338,10 @@ export function contactQueueReadyLeads(){
   return contactQueueReadyPoolLeads().filter((b) => !leadIsLinedUpWaiting(b));
 }
 
-/** Marked businesses whose first cold message was confirmed sent (not Engaged). */
+/** Marked businesses whose first cold message was confirmed sent (not Engaged / Not engaged). */
 export function contactQueueContactedLeads(){
   return (state.contactQueueLeads||[]).filter(b=>{
-    if (b.opt_out || isCannotContact(b) || isAlreadyConnected(b) || isEngaged(b)) return false;
+    if (b.opt_out || isCannotContact(b) || isAlreadyConnected(b) || isEngaged(b) || isNotEngaged(b)) return false;
     return !!(b.contacted || b.email_sent || b.whatsapp_sent || b.instagram_sent);
   });
 }
@@ -359,7 +361,12 @@ export function contactQueuePlus7Leads(){
   return contactQueueContactedLeads().filter((b) => contactQueueFollowBucket(b) === 'plus7');
 }
 
-/** Explicit Engaged (reply / interest) — leaves Contacted / +3 / +7. */
+/** After +7 sent + 3d no reply — manual Engaged or Lost. */
+export function contactQueueNotEngagedLeads(){
+  return (state.contactQueueLeads||[]).filter(b=>!b.opt_out && isNotEngaged(b));
+}
+
+/** Explicit Engaged (reply / interest) — leaves Contacted / +3 / +7 / Not engaged. */
 export function contactQueueEngagedLeads(){
   return (state.contactQueueLeads||[]).filter(b=>!b.opt_out && isEngaged(b));
 }
@@ -482,6 +489,7 @@ export function contactQueueVisibleLeads(){
   else if(state.contactQueueTab==='booking') base=contactQueueBookingLeads();
   else if(state.contactQueueTab==='plus3') base=contactQueuePlus3Leads();
   else if(state.contactQueueTab==='plus7') base=contactQueuePlus7Leads();
+  else if(state.contactQueueTab==='not_engaged') base=contactQueueNotEngagedLeads();
   else if(state.contactQueueTab==='engaged') base=contactQueueEngagedLeads();
   else if(state.contactQueueTab==='contacted') base=contactQueueWaitingContactedLeads();
   else if(state.contactQueueTab==='cannot') base=contactQueueCannotLeads();
@@ -503,7 +511,7 @@ export function contactQueueVisibleLeads(){
       if(aAt!==bAt) return aAt<bAt?-1:1;
       return (Number(b.rank_score)||0)-(Number(a.rank_score)||0);
     });
-  } else if(isContactedLikeTab(state.contactQueueTab) || state.contactQueueTab==='engaged' || state.contactQueueTab==='cannot' || state.contactQueueTab==='ready' || state.contactQueueTab==='connected'){
+  } else if(isContactedLikeTab(state.contactQueueTab) || state.contactQueueTab==='not_engaged' || state.contactQueueTab==='engaged' || state.contactQueueTab==='cannot' || state.contactQueueTab==='ready' || state.contactQueueTab==='connected'){
     base.sort((a,b)=>{
       const aAt=a.updated_at||a.last_contacted_at||'';
       const bAt=b.updated_at||b.last_contacted_at||'';
@@ -597,6 +605,7 @@ export function syncContactQueueTabs(){
   const contactedBase=contactQueueWaitingContactedLeads();
   const plus3Base=contactQueuePlus3Leads();
   const plus7Base=contactQueuePlus7Leads();
+  const notEngagedBase=contactQueueNotEngagedLeads();
   const engagedBase=contactQueueEngagedLeads();
   const cannotBase=contactQueueCannotLeads();
   const connectedBase=contactQueueConnectedLeads();
@@ -608,6 +617,7 @@ export function syncContactQueueTabs(){
   if($('contactQueueContactedCount')) $('contactQueueContactedCount').textContent=String(pass(contactedBase, {applyFollow:true, applySent:true}).length);
   if($('contactQueuePlus3Count')) $('contactQueuePlus3Count').textContent=String(pass(plus3Base).length);
   if($('contactQueuePlus7Count')) $('contactQueuePlus7Count').textContent=String(pass(plus7Base).length);
+  if($('contactQueueNotEngagedCount')) $('contactQueueNotEngagedCount').textContent=String(pass(notEngagedBase).length);
   if($('contactQueueEngagedCount')) $('contactQueueEngagedCount').textContent=String(pass(engagedBase).length);
   if($('contactQueueCannotCount')) $('contactQueueCannotCount').textContent=String(pass(cannotBase).length);
   if($('contactQueueConnectedCount')) $('contactQueueConnectedCount').textContent=String(pass(connectedBase).length);
@@ -875,6 +885,8 @@ function sentChannelsHtml(b){
   if(b.whatsapp_sent) bits.push('<span class="ch-tag wa">WA sent</span>');
   if(b.email_sent) bits.push('<span class="ch-tag email">Email sent</span>');
   if(b.instagram_sent) bits.push('<span class="ch-tag ig">IG sent</span>');
+  if(b.follow_up_3_sent) bits.push('<span class="ch-tag" title="Day 3 follow-up confirm-sent">+3 sent</span>');
+  if(b.follow_up_7_sent) bits.push('<span class="ch-tag" title="Day 7 follow-up confirm-sent">+7 sent</span>');
   if(!bits.length && b.contacted) bits.push('<span class="badge contacted">Contacted</span>');
   return bits.join(' ');
 }
@@ -889,6 +901,7 @@ export function renderContactQueueList(){
   const isBooking=state.contactQueueTab==='booking';
   const isPlus3=state.contactQueueTab==='plus3';
   const isPlus7=state.contactQueueTab==='plus7';
+  const isNotEngagedTab=state.contactQueueTab==='not_engaged';
   const isEngagedTab=state.contactQueueTab==='engaged';
   const isContacted=state.contactQueueTab==='contacted' || isPlus3 || isPlus7;
   const isCannot=state.contactQueueTab==='cannot';
@@ -896,7 +909,7 @@ export function renderContactQueueList(){
   const leads=contactQueueVisibleLeads();
   const q=(contactQueueQuery||'').trim();
   const pagerHost=ensurePagerHost(list,'contactQueuePager');
-  const tabLabel=isSelected?'To contact':(isLinedUp?'Lined up':(isReady?'Ready to contact':(isBooking?'Has booking':(isPlus3?'Follow-up +3':(isPlus7?'Follow-up +7':(isEngagedTab?'Engaged':(state.contactQueueTab==='contacted'?'Contacted':(isCannot?"Can't contact":(isConnected?'Already connected':'All')))))))));
+  const tabLabel=isSelected?'To contact':(isLinedUp?'Lined up':(isReady?'Ready to contact':(isBooking?'Has booking':(isPlus3?'Follow-up +3':(isPlus7?'Follow-up +7':(isNotEngagedTab?'Not engaged':(isEngagedTab?'Engaged':(state.contactQueueTab==='contacted'?'Contacted':(isCannot?"Can't contact":(isConnected?'Already connected':'All'))))))))));
   if(!leads.length){
     if(q || contactQueueChannel || (state.contactQueueTab==='contacted' && (contactQueueFollowFilter || contactQueueSentChannels.size))){
       list.innerHTML=`<div class="empty-card">No matches on <strong>${tabLabel}</strong> for this search/filter.</div>`;
@@ -913,8 +926,10 @@ export function renderContactQueueList(){
             ? '<div class="empty-card">No Day 3 follow-ups due. After cold Confirm sent, leads land here when +3 is due — use <strong>Follow-up</strong> then Confirm sent.</div>'
           : isPlus7
             ? '<div class="empty-card">No Day 7 follow-ups due. After a +3 Follow-up Confirm sent, leads land here when +7 is due.</div>'
+          : isNotEngagedTab
+            ? '<div class="empty-card">No Not engaged leads. After +7 Confirm sent, leads move here if still silent after 3 days — use <strong>Engaged</strong> or <strong>Lost</strong>.</div>'
           : isEngagedTab
-            ? '<div class="empty-card">No engaged leads yet. On <strong>Contacted</strong> / Follow-up, use <strong>Engaged</strong> when they reply — saves their response here.</div>'
+            ? '<div class="empty-card">No engaged leads yet. On <strong>Contacted</strong> / Follow-up / Not engaged, use <strong>Engaged</strong> when they reply — saves their response here.</div>'
           : state.contactQueueTab==='contacted'
             ? '<div class="empty-card">No waiting Contacted leads. After Confirm sent they stay here until the follow-up <strong>due date</strong>, then move to <strong>Follow-up +3</strong> / <strong>+7</strong>.</div>'
           : isCannot
@@ -936,7 +951,7 @@ export function renderContactQueueList(){
     const hasBook=!!(b.has_booking||(b.current_booking_software||'').trim());
     const rankNo=slice.start+i+1;
     const mapsUrl=mapsUrlFor(b);
-    const noCheck=isSelected||isLinedUp||isReady||isBooking||isContacted||isEngagedTab||isCannot||isConnected;
+    const noCheck=isSelected||isLinedUp||isReady||isBooking||isContacted||isNotEngagedTab||isEngagedTab||isCannot||isConnected;
     const checkCell=noCheck?'':`<div class="checkcol"><input type="checkbox" data-cq-pick="${b.id}" ${picked?'checked':''} aria-label="Pick ${esc(b.name||'lead')}"></div>`;
     const holdOn=!!b.ig_awaiting_follow_back;
     let actions='';
@@ -973,6 +988,12 @@ export function renderContactQueueList(){
       actions=`
         <button type="button" data-open-prospect="${b.id}">Open</button>
         <button type="button" data-cq-booking="${b.id}" data-booking-on="0">Clear booking</button>`;
+    }else if(isNotEngagedTab){
+      actions=`
+        ${sentChannelsHtml(b)}
+        <button type="button" class="primary" data-cq-engaged="${b.id}">Engaged</button>
+        <button type="button" data-cq-lost="${b.id}">Lost</button>
+        <button type="button" data-open-prospect="${b.id}">Open</button>`;
     }else if(isEngagedTab){
       const reply=(b.customer_response||'').trim();
       actions=`
@@ -1362,6 +1383,29 @@ export function renderContactQueueList(){
       await loadContactQueue({keepTab:true, force:true});
       refreshPipelineAfterQueueMove();
       toast('Marked Engaged — moved to Engaged tab');
+    }catch(e){ toast(e.message,true); }
+  }));
+  list.querySelectorAll('[data-cq-lost]').forEach(btn=>btn.addEventListener('click',async ev=>{
+    ev.stopPropagation();
+    const id=btn.dataset.cqLost;
+    try{
+      const form=await uiForm({
+        title:'Mark Lost',
+        message:'No reply after +7 follow-up. Moves the lead to Lost on the pipeline.',
+        confirmLabel:'Lost',
+        fields:[
+          {name:'lost_reason',label:'Lost reason',type:'textarea',required:true,rows:2,placeholder:'No reply after outreach ladder…'},
+          {name:'note',label:'Internal note (optional)',type:'text'},
+        ],
+      });
+      if(!form) return;
+      await markLost(id, {
+        lost_reason: form.lost_reason||'',
+        note: form.note||'',
+      });
+      await loadContactQueue({keepTab:true, force:true});
+      refreshPipelineAfterQueueMove();
+      toast('Marked Lost');
     }catch(e){ toast(e.message,true); }
   }));
   list.querySelectorAll('[data-cq-ig-discover]').forEach(btn=>btn.addEventListener('click',async ev=>{

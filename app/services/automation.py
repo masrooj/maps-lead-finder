@@ -29,6 +29,7 @@ STANDALONE_ORDER = [
     "contacted",
     "follow_up_3",
     "follow_up_7",
+    "not_engaged",
     "engaged",
     "qualified",
     "demo_scheduled",
@@ -45,6 +46,7 @@ SAAS_ORDER = [
     "contacted",
     "follow_up_3",
     "follow_up_7",
+    "not_engaged",
     "engaged",
     "qualified",
     "demo_scheduled",
@@ -93,16 +95,20 @@ def days_since_last_contact(b: Business) -> int:
 # System-owned ladder kinds (no manual date setup).
 _PLUS7_KINDS = frozenset({"plus7", "plus_7", "+7"})
 _LADDER_COMPLETE_KIND = "ladder_complete"
-_LADDER_GRACE_DAYS = 7
+_NOT_ENGAGED_KIND = "not_engaged"
+# Days after +7 confirm-sent before auto-move to Not engaged (manual Engaged / Lost).
+_LADDER_GRACE_DAYS = 3
 
 
 def follow_up_target_slug(b: Business) -> str:
     """Pick Follow-up +3 vs +7 from follow_up_kind only.
 
     +7 requires kind graduated by a follow-up confirm-sent — never calendar days alone.
-    ladder_complete stays on the +7 column until grace → Lost.
+    ladder_complete stays on the +7 column until grace → Not engaged.
     """
     kind = (getattr(b, "follow_up_kind", None) or "").strip().lower()
+    if kind == _NOT_ENGAGED_KIND:
+        return "not_engaged"
     if kind == _LADDER_COMPLETE_KIND or kind in _PLUS7_KINDS:
         return "follow_up_7"
     return "follow_up_3"
@@ -122,7 +128,10 @@ def classify_follow_up_kind(follow_up_at: Optional[datetime], *, same_day_call: 
 
 
 def cancel_open_follow_ups(db, b: Business, *, commit: bool = False) -> int:
-    """Cancel open follow-up / call / ladder tasks and clear due fields."""
+    """Cancel open follow-up / call / ladder tasks and clear due fields.
+
+    Keeps follow_up_3_sent / follow_up_7_sent (historical send marks).
+    """
     b.next_follow_up_at = None
     b.follow_up_kind = ""
     b.updated_at = _utcnow()
@@ -512,6 +521,9 @@ def contact_queue_tab_slug(
         slug = (st.slug if st else "") or ""
     if slug == "engaged":
         return "engaged"
+    kind = (getattr(b, "follow_up_kind", None) or "").strip().lower()
+    if slug == "not_engaged" or kind == _NOT_ENGAGED_KIND:
+        return "not_engaged"
     if _is_contacted_queue_state(b):
         return "contacted"
     if bool(getattr(b, "ready_for_contact", False)):
@@ -660,16 +672,18 @@ def follow_up_badge(b: Business) -> dict:
     kind = (getattr(b, "follow_up_kind", None) or "").strip().lower()
     if kind == "call_today":
         return {"kind": "call_today", "label": "Call today", "days": 0}
+    if kind == _NOT_ENGAGED_KIND:
+        return {"kind": "not_engaged", "label": "Not engaged — Engaged or Lost", "days": None}
     if kind == _LADDER_COMPLETE_KIND:
         if not due:
-            return {"kind": "ladder_complete", "label": "Ladder done — Engaged or Lost", "days": None}
+            return {"kind": "ladder_complete", "label": "Ladder done — moving to Not engaged", "days": None}
         due_aware = due if due.tzinfo else due.replace(tzinfo=timezone.utc)
         delta_days = (due_aware.date() - _utcnow().date()).days
         if delta_days < 0:
-            return {"kind": "ladder_complete", "label": "Closing Lost", "days": delta_days}
+            return {"kind": "ladder_complete", "label": "Closing → Not engaged", "days": delta_days}
         if delta_days == 0:
-            return {"kind": "ladder_complete", "label": "Reply window ends today", "days": 0}
-        return {"kind": "ladder_complete", "label": f"Reply window · {delta_days}d", "days": delta_days}
+            return {"kind": "ladder_complete", "label": "Not engaged starts today", "days": 0}
+        return {"kind": "ladder_complete", "label": f"Not engaged in {delta_days}d", "days": delta_days}
     if not due:
         return {"kind": "", "label": "", "days": None}
     due_aware = due if due.tzinfo else due.replace(tzinfo=timezone.utc)
@@ -868,7 +882,7 @@ def remap_legacy_follow_up_stages(
 def promote_due_follow_ups(db, *, product_line: Optional[str] = None, actor_id: Optional[int] = None, limit: int = 500) -> int:
     """Batch promote contacted → follow_up_3/7 when scheduled due is due/past.
 
-    Also closes ladder_complete grace → Lost. Single commit at the end.
+    Also moves ladder_complete grace → Not engaged. Single commit at the end.
     """
     remap_legacy_follow_up_stages(db, product_line=product_line, limit=limit, commit=False)
     q = select(Business).where(
@@ -963,6 +977,125 @@ def backfill_due_contacted_to_plus3(
     }
 
 
+def plus3_follow_up_was_sent(db, business_id: int) -> bool:
+    """True when there is evidence of a post-cold follow-up confirm (required before +7).
+
+    Signals (any one is enough):
+      - follow_up_3_sent flag
+      - 2+ outreach_sent activities (cold + follow-up on a new/same channel with record_send)
+      - 2+ ActivityLog confirmed_sent (Discover confirm path, incl. same-channel reconfirm)
+      - 1+ outreach_sent and a Sales reconfirm note ("Updated after …")
+    """
+    b = db.get(Business, business_id)
+    if b and bool(getattr(b, "follow_up_3_sent", False)):
+        return True
+    outreach = int(
+        db.scalar(
+            select(func.count())
+            .select_from(Activity)
+            .where(
+                Activity.business_id == business_id,
+                Activity.activity_type == "outreach_sent",
+            )
+        )
+        or 0
+    )
+    if outreach >= 2:
+        return True
+    from app.models import ActivityLog
+
+    legacy = int(
+        db.scalar(
+            select(func.count())
+            .select_from(ActivityLog)
+            .where(
+                ActivityLog.business_id == business_id,
+                ActivityLog.kind == "confirmed_sent",
+            )
+        )
+        or 0
+    )
+    if legacy >= 2:
+        return True
+    notes = int(
+        db.scalar(
+            select(func.count())
+            .select_from(Activity)
+            .where(
+                Activity.business_id == business_id,
+                Activity.activity_type == "note",
+                Activity.summary.ilike("%Updated after%"),
+            )
+        )
+        or 0
+    )
+    return outreach >= 1 and notes >= 1
+
+
+def demote_plus7_missing_plus3_send(
+    db, *, product_line: Optional[str] = None, actor_id: Optional[int] = None, limit: int = 2000
+) -> dict:
+    """Move plus7 leads that never had a +3 confirm-sent back to plus3.
+
+    Keeps ladder_complete alone. Sets due to now so Contact queue shows Follow-up +3,
+    and force-moves Pipeline follow_up_7 → follow_up_3 when needed.
+    """
+    q = select(Business).where(
+        Business.contacted.is_(True),
+        or_(Business.lost.is_(False), Business.lost.is_(None)),
+        or_(Business.archived.is_(False), Business.archived.is_(None)),
+        Business.follow_up_kind.in_(tuple(_PLUS7_KINDS)),
+    )
+    if product_line:
+        q = q.where(Business.product_line == product_line.upper())
+    rows = db.scalars(q.limit(max(1, min(int(limit), 5000)))).all()
+    demoted = 0
+    skipped_ok = 0
+    samples: list[dict] = []
+    for b in rows:
+        if plus3_follow_up_was_sent(db, b.id):
+            skipped_ok += 1
+            continue
+        b.follow_up_kind = "plus3"
+        b.follow_up_7_sent = False
+        # Due now → CQ Follow-up +3 (not waiting Contacted / not +7)
+        b.next_follow_up_at = _utcnow()
+        b.updated_at = _utcnow()
+        pl = (b.product_line or "STANDALONE").upper()
+        target = get_stage(db, pl, "follow_up_3")
+        current = db.get(PipelineStage, b.pipeline_stage_id) if b.pipeline_stage_id else None
+        if target and (not current or current.slug != "follow_up_3"):
+            move_stage(
+                db,
+                b,
+                target.id,
+                actor_id=actor_id,
+                note="Auto: +7 without +3 send → Follow-up +3",
+                force=True,
+                commit=False,
+            )
+        demoted += 1
+        if len(samples) < 25:
+            samples.append(
+                {
+                    "id": b.id,
+                    "name": b.name,
+                    "follow_up_kind": (getattr(b, "follow_up_kind", None) or "").strip(),
+                    "next_follow_up_at": (
+                        b.next_follow_up_at.isoformat() if b.next_follow_up_at else ""
+                    ),
+                }
+            )
+    db.commit()
+    return {
+        "ok": True,
+        "scanned": len(rows),
+        "demoted_to_plus3": demoted,
+        "skipped_has_plus3_send": skipped_ok,
+        "sample": samples,
+    }
+
+
 def on_outreach_confirmed(
     db,
     b: Business,
@@ -980,8 +1113,8 @@ def on_outreach_confirmed(
 
     Ladder (client next_follow_up_at ignored):
       cold confirm → plus3 (+3 days)
-      +3 follow-up confirm → plus7 (+7 days from that send)
-      +7 follow-up confirm → ladder_complete (+7 day reply grace → Lost)
+      +3 follow-up confirm → marks follow_up_3_sent, plus7 (+7 days from that send)
+      +7 follow-up confirm → marks follow_up_7_sent, ladder_complete (+3 day grace → Not engaged)
 
     record_send=False skips a new outreach_sent row (re-confirm / note-only) so IG
     daily cap is not burned twice for the same lead.
@@ -993,13 +1126,21 @@ def on_outreach_confirmed(
     # Prefer full sent body for history; keep operator notes on the activity outcome line.
     stored_message = msg or note
     outcome_bits = [x for x in (outcome.strip() if outcome else "", f"note: {note}" if msg and note else "") if x]
+    kind_before = (getattr(b, "follow_up_kind", None) or "").strip().lower()
+    if already_contacted:
+        if kind_before in _PLUS7_KINDS or kind_before == _LADDER_COMPLETE_KIND:
+            step_label = "Follow-up +7"
+        else:
+            step_label = "Follow-up +3"
+    else:
+        step_label = "Cold"
     if record_send:
         db.add(
             Activity(
                 business_id=b.id,
                 activity_type="outreach_sent",
                 channel=channel,
-                summary=f"{biz_name} · Confirmed {channel} send",
+                summary=f"{biz_name} · Confirmed {channel} · {step_label}",
                 outcome=" · ".join(outcome_bits),
                 next_action=stored_message,
                 created_by=actor_id,
@@ -1011,30 +1152,36 @@ def on_outreach_confirmed(
                 business_id=b.id,
                 activity_type="note",
                 channel=channel,
-                summary=f"{biz_name} · Updated after {channel} confirm",
+                summary=f"{biz_name} · Updated after {channel} confirm · {step_label}",
                 outcome=" · ".join(outcome_bits) or note,
                 next_action=stored_message,
                 created_by=actor_id,
             )
         )
-    kind_before = (getattr(b, "follow_up_kind", None) or "").strip().lower()
     ladder_complete = False
+    follow_up_step_sent = ""
     if already_contacted:
         if kind_before == _LADDER_COMPLETE_KIND:
             due = getattr(b, "next_follow_up_at", None) or (_utcnow() + timedelta(days=_LADDER_GRACE_DAYS))
             b.next_follow_up_at = due
             b.follow_up_kind = _LADDER_COMPLETE_KIND
+            b.follow_up_7_sent = True
             ladder_complete = True
+            follow_up_step_sent = "plus7"
         elif kind_before in _PLUS7_KINDS:
             due = _utcnow() + timedelta(days=_LADDER_GRACE_DAYS)
             b.next_follow_up_at = due
             b.follow_up_kind = _LADDER_COMPLETE_KIND
+            b.follow_up_7_sent = True
             ladder_complete = True
+            follow_up_step_sent = "plus7"
         else:
             # plus3 / call_today / empty → graduate to +7 after follow-up send
             due = _utcnow() + timedelta(days=7)
             b.next_follow_up_at = due
             b.follow_up_kind = "plus7"
+            b.follow_up_3_sent = True
+            follow_up_step_sent = "plus3"
     else:
         due = _utcnow() + timedelta(days=3)
         b.next_follow_up_at = due
@@ -1043,7 +1190,7 @@ def on_outreach_confirmed(
     if ladder_complete:
         title = f"{biz_name} · Reply window after +7"
         description = msg or note or (
-            f"Ladder complete — mark Engaged if they reply, else auto-Lost in {_LADDER_GRACE_DAYS} days"
+            f"Ladder complete — mark Engaged if they reply, else Not engaged in {_LADDER_GRACE_DAYS} days"
         )
     else:
         title = f"{biz_name} · Follow up after {channel}"
@@ -1058,6 +1205,7 @@ def on_outreach_confirmed(
                 Task.title.ilike("%call today%"),
                 Task.title.ilike("%reply window%"),
                 Task.title.ilike("%ladder%"),
+                Task.title.ilike("%not engaged%"),
             ),
         )
     )
@@ -1080,7 +1228,7 @@ def on_outreach_confirmed(
             )
         )
     # Confirm-sent lands in Contacted only. Follow-up waits for scheduled due.
-    # After +7 send, keep pipeline on follow_up_7 during reply grace.
+    # After +7 send, keep pipeline on follow_up_7 during reply grace → Not engaged.
     b.ready_for_contact = False
     clear_ig_ready_at(b)
     if ladder_complete:
@@ -1094,6 +1242,9 @@ def on_outreach_confirmed(
         "channel": channel,
         "same_day_call": False,
         "follow_up_kind": b.follow_up_kind,
+        "follow_up_step_sent": follow_up_step_sent,
+        "follow_up_3_sent": bool(getattr(b, "follow_up_3_sent", False)),
+        "follow_up_7_sent": bool(getattr(b, "follow_up_7_sent", False)),
         "ladder_complete": ladder_complete,
     }
 
@@ -1101,7 +1252,7 @@ def on_outreach_confirmed(
 def close_exhausted_ladders(
     db, *, actor_id: Optional[int] = None, limit: int = 500, commit: bool = True
 ) -> int:
-    """Move ladder_complete leads past reply grace → Lost."""
+    """Move ladder_complete leads past reply grace → Not engaged (manual Engaged / Lost)."""
     rows = db.scalars(
         select(Business)
         .where(
@@ -1123,16 +1274,17 @@ def close_exhausted_ladders(
         if due_aware > now:
             continue
         cancel_open_follow_ups(db, b, commit=False)
-        lost_stage = get_stage(db, b.product_line or "STANDALONE", "lost")
-        if not lost_stage:
+        b.follow_up_kind = _NOT_ENGAGED_KIND
+        b.updated_at = now
+        ne_stage = get_stage(db, b.product_line or "STANDALONE", "not_engaged")
+        if not ne_stage:
             continue
         move_stage(
             db,
             b,
-            lost_stage.id,
+            ne_stage.id,
             actor_id=actor_id,
-            note="Auto: outreach ladder complete — no reply",
-            lost_reason="Outreach ladder exhausted (cold → +3 → +7, no engagement)",
+            note="Auto: +7 sent, no engagement → Not engaged",
             force=True,
             commit=False,
         )
@@ -1169,6 +1321,8 @@ def revert_to_to_contact(
     b.last_contacted_at = None
     b.next_follow_up_at = None
     b.follow_up_kind = ""
+    b.follow_up_3_sent = False
+    b.follow_up_7_sent = False
     b.updated_at = _utcnow()
     db.add(
         Activity(
@@ -1193,6 +1347,7 @@ def revert_to_to_contact(
             "follow_up",
             "follow_up_3",
             "follow_up_7",
+            "not_engaged",
         )
         if target and (not current or current.slug in early) and not (current and current.slug in terminal):
             if not current or current.slug != "ready_to_contact":
@@ -1348,6 +1503,51 @@ def mark_engaged(
         "engaged": True,
         "customer_response": getattr(b, "customer_response", "") or "",
     }
+
+
+def mark_lost(
+    db,
+    b: Business,
+    *,
+    actor_id: Optional[int] = None,
+    lost_reason: str = "",
+    note: str = "",
+) -> dict:
+    """Explicit Lost (e.g. from Not engaged tab) — cancels open ladder follow-ups."""
+    if is_already_connected(b):
+        raise ValueError("Already connected park — clear before Lost")
+    reason = (lost_reason or "").strip()[:500]
+    if not reason:
+        raise ValueError("lost_reason is required")
+    clear_cannot_contact(b, rematch=False)
+    b.ig_awaiting_follow_back = False
+    cancel_open_follow_ups(db, b, commit=False)
+    b.updated_at = _utcnow()
+    lost_stage = get_stage(db, b.product_line or "STANDALONE", "lost")
+    if not lost_stage:
+        raise ValueError("Lost stage missing — run stage seed")
+    move_stage(
+        db,
+        b,
+        lost_stage.id,
+        actor_id=actor_id,
+        note=(note or "Marked Lost").strip()[:500] or "Marked Lost",
+        lost_reason=reason,
+        force=True,
+        commit=False,
+    )
+    db.add(
+        Activity(
+            business_id=b.id,
+            activity_type="stage",
+            summary="Marked Lost",
+            outcome=reason[:500],
+            created_by=actor_id,
+        )
+    )
+    db.commit()
+    db.refresh(b)
+    return {"ok": True, "lost": True, "lost_reason": b.lost_reason or reason}
 
 
 def on_proposal_sent(db, b: Business, *, actor_id: Optional[int] = None) -> None:
@@ -1652,6 +1852,7 @@ def rank_contact_queue(
             or bool(flags.get("whatsapp_sent"))
             or bool(flags.get("instagram_sent"))
             or stage_slug == "engaged"
+            or stage_slug == "not_engaged"
         )
         if not rm.match_filter(filt, ch=ch, b_flags=flags) and not keep_for_tab:
             continue
@@ -1669,6 +1870,7 @@ def rank_contact_queue(
                 "follow_up": 2.5,
                 "follow_up_3": 2.5,
                 "follow_up_7": 2.6,
+                "not_engaged": 2.4,
                 "engaged": 2.0,
                 "qualified": 1.5,
             }.get(stage.slug, 0.0)
@@ -1717,9 +1919,12 @@ def rank_contact_queue(
                 "ready_for_contact": bool(getattr(b, "ready_for_contact", False)),
                 "outreach_channel": (getattr(b, "outreach_channel", None) or "").strip(),
                 "follow_up_kind": (getattr(b, "follow_up_kind", None) or "").strip(),
+                "follow_up_3_sent": bool(getattr(b, "follow_up_3_sent", False)),
+                "follow_up_7_sent": bool(getattr(b, "follow_up_7_sent", False)),
                 "follow_up_badge": follow_up_badge(b),
                 "contacted": bool(b.contacted),
                 "engaged": stage_slug == "engaged",
+                "not_engaged": stage_slug == "not_engaged" or (getattr(b, "follow_up_kind", None) or "").strip().lower() == "not_engaged",
                 "lined_up": lined,
                 "queue_tab": qtab,
                 "opt_out": bool(b.opt_out),

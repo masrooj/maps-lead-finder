@@ -1,17 +1,19 @@
-"""System-owned outreach ladder: cold → +3 → +7 → ladder_complete → Lost; Engaged cancels."""
+"""System-owned outreach ladder: cold → +3 → +7 → ladder_complete → Not engaged; Engaged cancels."""
 from __future__ import annotations
 
 import time
 from datetime import datetime, timedelta, timezone
 
 from app.db import SessionLocal
-from app.models import Business, PipelineStage, Task
+from app.models import Activity, Business, PipelineStage, Task
 from sqlalchemy import select
 
 from app.services.automation import (
     backfill_due_contacted_to_plus3,
     close_exhausted_ladders,
+    demote_plus7_missing_plus3_send,
     maybe_promote_follow_up,
+    plus3_follow_up_was_sent,
     promote_due_follow_ups,
 )
 from app.services.metrics import task_queues
@@ -80,6 +82,8 @@ def test_ladder_cold_plus3_then_plus7_then_complete(auth_client):
     with SessionLocal() as db:
         b = db.get(Business, bid)
         assert b.follow_up_kind == "plus7"
+        assert b.follow_up_3_sent is True
+        assert b.follow_up_7_sent is not True
         assert b.next_follow_up_at.date().isoformat() == expect7
 
     r3 = auth_client.post(
@@ -87,24 +91,32 @@ def test_ladder_cold_plus3_then_plus7_then_complete(auth_client):
         json={"channel": "email", "message": "+7 follow"},
     )
     assert r3.status_code == 200, r3.text
+    expect_grace = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()
     with SessionLocal() as db:
         b = db.get(Business, bid)
         assert b.follow_up_kind == "ladder_complete"
-        assert b.next_follow_up_at.date().isoformat() == expect7
+        assert b.follow_up_3_sent is True
+        assert b.follow_up_7_sent is True
+        assert b.next_follow_up_at.date().isoformat() == expect_grace
         stage = db.get(PipelineStage, b.pipeline_stage_id)
         assert stage is not None and stage.slug == "follow_up_7"
 
 
-def test_ladder_complete_grace_closes_to_lost():
+def test_ladder_complete_grace_moves_to_not_engaged():
     bid = _lead(
         contacted=True,
         email_sent=True,
         ready_for_contact=False,
         follow_up_kind="ladder_complete",
+        follow_up_7_sent=True,
         next_follow_up_at=datetime.now(timezone.utc) - timedelta(days=1),
         last_contacted_at=datetime.now(timezone.utc) - timedelta(days=8),
     )
     with SessionLocal() as db:
+        from app.services.seed import seed_stages
+
+        seed_stages(db)
+        db.commit()
         b = db.get(Business, bid)
         db.add(
             Task(
@@ -119,11 +131,11 @@ def test_ladder_complete_grace_closes_to_lost():
         closed = close_exhausted_ladders(db, commit=True)
         assert closed >= 1
         db.refresh(b)
-        assert b.lost is True
-        assert (b.follow_up_kind or "") == ""
+        assert b.lost is not True
+        assert (b.follow_up_kind or "") == "not_engaged"
         assert b.next_follow_up_at is None
         stage = db.get(PipelineStage, b.pipeline_stage_id)
-        assert stage is not None and stage.slug == "lost"
+        assert stage is not None and stage.slug == "not_engaged"
         tasks = db.scalars(select(Task).where(Task.business_id == bid, Task.status == "open")).all()
         assert not any(
             "follow" in (t.title or "").lower() or "reply" in (t.title or "").lower() for t in tasks
@@ -140,10 +152,17 @@ def test_promote_due_also_closes_exhausted():
         last_contacted_at=datetime.now(timezone.utc) - timedelta(days=8),
     )
     with SessionLocal() as db:
+        from app.services.seed import seed_stages
+
+        seed_stages(db)
+        db.commit()
         n = promote_due_follow_ups(db)
         assert n >= 1
         b = db.get(Business, bid)
-        assert b.lost is True
+        assert b.lost is not True
+        assert (b.follow_up_kind or "") == "not_engaged"
+        stage = db.get(PipelineStage, b.pipeline_stage_id)
+        assert stage is not None and stage.slug == "not_engaged"
 
 
 def test_mark_engaged_cancels_follow_ups(auth_client):
@@ -301,3 +320,148 @@ def test_backfill_due_contacted_to_plus3(auth_client):
         if b_p7.pipeline_stage_id:
             p7_stage = db.get(PipelineStage, b_p7.pipeline_stage_id)
             assert p7_stage is None or p7_stage.slug != "follow_up_3"
+
+
+def test_demote_plus7_missing_plus3_send(auth_client):
+    """+7 without +3 send evidence moves back to +3; real +7 (2 sends) stays."""
+    bad = _lead(
+        contacted=True,
+        email_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="plus7",
+        next_follow_up_at=datetime.now(timezone.utc) - timedelta(days=1),
+        last_contacted_at=datetime.now(timezone.utc) - timedelta(days=10),
+    )
+    # One cold outreach only — no +3 follow-up send
+    with SessionLocal() as db:
+        db.add(
+            Activity(
+                business_id=bad,
+                activity_type="outreach_sent",
+                channel="email",
+                summary="cold only",
+            )
+        )
+        # Put on follow_up_7 so demote must regress stage
+        b = db.get(Business, bad)
+        stage7 = db.scalar(
+            select(PipelineStage).where(
+                PipelineStage.product_line == "STANDALONE",
+                PipelineStage.slug == "follow_up_7",
+                PipelineStage.active.is_(True),
+            )
+        )
+        if stage7:
+            b.pipeline_stage_id = stage7.id
+        db.commit()
+
+    good = _lead(
+        place_id=f"qa/ladder-p7-ok-{time.time_ns()}",
+        name="Real Plus7",
+        contacted=True,
+        email_sent=True,
+        whatsapp_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="plus7",
+        next_follow_up_at=datetime.now(timezone.utc) - timedelta(days=1),
+        last_contacted_at=datetime.now(timezone.utc) - timedelta(days=8),
+    )
+    with SessionLocal() as db:
+        for i, ch in enumerate(("email", "whatsapp")):
+            db.add(
+                Activity(
+                    business_id=good,
+                    activity_type="outreach_sent",
+                    channel=ch,
+                    summary=f"send {i}",
+                )
+            )
+        db.commit()
+        assert plus3_follow_up_was_sent(db, bad) is False
+        assert plus3_follow_up_was_sent(db, good) is True
+
+    r = auth_client.post("/api/sales/prospects/demote-plus7-missing-plus3")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("ok") is True
+    assert body.get("demoted_to_plus3", 0) >= 1
+    assert body.get("skipped_has_plus3_send", 0) >= 1
+
+    with SessionLocal() as db:
+        b_bad = db.get(Business, bad)
+        b_good = db.get(Business, good)
+        assert b_bad.follow_up_kind == "plus3"
+        assert b_bad.next_follow_up_at is not None
+        assert b_bad.next_follow_up_at <= datetime.now(timezone.utc) + timedelta(minutes=1)
+        stage = db.get(PipelineStage, b_bad.pipeline_stage_id) if b_bad.pipeline_stage_id else None
+        assert stage is not None and stage.slug == "follow_up_3"
+        assert b_good.follow_up_kind == "plus7"
+        # Direct service call is idempotent for already-fixed / legitimate rows
+        again = demote_plus7_missing_plus3_send(db, product_line="STANDALONE")
+        assert again.get("demoted_to_plus3", 0) == 0 or bad not in {
+            s["id"] for s in (again.get("sample") or [])
+        }
+
+
+def test_not_engaged_mark_engaged_and_lost(auth_client):
+    with SessionLocal() as db:
+        from app.services.seed import seed_stages
+
+        seed_stages(db)
+        db.commit()
+    engaged_id = _lead(
+        place_id=f"qa/ladder-ne-eng-{time.time_ns()}",
+        name="Not Engaged Then Engaged",
+        contacted=True,
+        email_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="not_engaged",
+        follow_up_3_sent=True,
+        follow_up_7_sent=True,
+        last_contacted_at=datetime.now(timezone.utc) - timedelta(days=10),
+    )
+    lost_id = _lead(
+        place_id=f"qa/ladder-ne-lost-{time.time_ns()}",
+        name="Not Engaged Then Lost",
+        contacted=True,
+        email_sent=True,
+        ready_for_contact=False,
+        follow_up_kind="not_engaged",
+        follow_up_3_sent=True,
+        follow_up_7_sent=True,
+        last_contacted_at=datetime.now(timezone.utc) - timedelta(days=10),
+    )
+    with SessionLocal() as db:
+        for bid in (engaged_id, lost_id):
+            b = db.get(Business, bid)
+            stage = db.scalar(
+                select(PipelineStage).where(
+                    PipelineStage.product_line == "STANDALONE",
+                    PipelineStage.slug == "not_engaged",
+                    PipelineStage.active.is_(True),
+                )
+            )
+            assert stage is not None, "not_engaged stage must be seeded"
+            b.pipeline_stage_id = stage.id
+        db.commit()
+
+    r_eng = auth_client.post(
+        f"/api/sales/prospects/{engaged_id}/mark-engaged",
+        json={"customer_response": "Interested", "note": "replied"},
+    )
+    assert r_eng.status_code == 200, r_eng.text
+    assert r_eng.json().get("engaged") is True
+
+    r_lost = auth_client.post(
+        f"/api/sales/prospects/{lost_id}/mark-lost",
+        json={"lost_reason": "No reply after +7"},
+    )
+    assert r_lost.status_code == 200, r_lost.text
+    assert r_lost.json().get("lost") is True
+
+    with SessionLocal() as db:
+        b_e = db.get(Business, engaged_id)
+        b_l = db.get(Business, lost_id)
+        assert db.get(PipelineStage, b_e.pipeline_stage_id).slug == "engaged"
+        assert db.get(PipelineStage, b_l.pipeline_stage_id).slug == "lost"
+        assert b_l.lost is True

@@ -1109,6 +1109,8 @@ def business_dict(b: Business, db=None) -> dict:
         "outreach_channel": (getattr(b, "outreach_channel", None) or "").strip(),
         "ig_ready_at": iso_or_empty(getattr(b, "ig_ready_at", None)),
         "follow_up_kind": (getattr(b, "follow_up_kind", None) or "").strip(),
+        "follow_up_3_sent": bool(getattr(b, "follow_up_3_sent", False)),
+        "follow_up_7_sent": bool(getattr(b, "follow_up_7_sent", False)),
         "archived": bool(getattr(b, "archived", False)),
         **cannot_contact_payload(b),
         "already_connected": bool(getattr(b, "already_connected", False)),

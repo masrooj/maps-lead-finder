@@ -25,7 +25,7 @@ const CQ_HINT = {
   engaged: 'Explicit Engaged (reply / interest)',
 };
 
-const ENGAGED_FROM = new Set(['contacted', 'follow_up_3', 'follow_up_7', 'follow_up']);
+const ENGAGED_FROM = new Set(['contacted', 'follow_up_3', 'follow_up_7', 'not_engaged', 'follow_up']);
 
 function pipelineQuery() {
   const line = ($('pipelineLine') && $('pipelineLine').value) || 'STANDALONE';

@@ -8,6 +8,7 @@ import { api, toast } from '../core/api.js';
 import { uiConfirm } from '../core/dialog.js';
 import { registerPanel } from './registry.js';
 import { B } from '../app/bridge.js';
+import { refreshRegisteredPanel } from '../shell/router.js';
 import {
   saveEmailSignature,
   refreshSignatureUi,
@@ -170,6 +171,24 @@ function wireSettingsOnce() {
         B.refreshScanBookingMeta({ scan_booking_limit: String(lim), scan_booking_chunk: String(chunk) });
       }
       toast(`Scan limits saved · max ${lim} · batch ${chunk}`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+
+  $('demotePlus7MissingPlus3Btn') && $('demotePlus7MissingPlus3Btn').addEventListener('click', async () => {
+    const ok = await uiConfirm({
+      title: 'Fix +7 without +3 send?',
+      message:
+        'Finds Follow-up +7 leads with no +3 confirm-sent evidence and moves them back to Follow-up +3. Legitimate +7 (after +3 send) and ladder-complete are skipped.',
+      confirmLabel: 'Fix +7 → +3',
+    });
+    if (!ok) return;
+    try {
+      const res = await api('/api/sales/prospects/demote-plus7-missing-plus3', { method: 'POST', body: {} });
+      toast(`+7 → +3 · demoted ${res.demoted_to_plus3 || 0} · kept ${res.skipped_has_plus3_send || 0}`);
+      refreshRegisteredPanel('contactQueue').catch(() => {});
+      refreshRegisteredPanel('pipeline').catch(() => {});
     } catch (e) {
       toast(e.message, true);
     }
