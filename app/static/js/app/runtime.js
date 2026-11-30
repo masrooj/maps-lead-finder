@@ -3529,49 +3529,6 @@ $('enrichJobBtn')&&$('enrichJobBtn').addEventListener('click',async()=>{
     toast('Enrich job done · touched '+(tick.touched||0)+' / '+(tick.total||batch.length));
   }catch(e){ toast(e.message,true); }
 });
-$('autoSetupProspectsBtn')&&$('autoSetupProspectsBtn').addEventListener('click',async()=>{
-  const ok=await uiConfirm({title:'Auto-setup all prospects?', message:'Backfills product line, currency, pipeline stage, and follow-up tasks for leads missing Sales OS fields.', confirmLabel:'Run auto-setup'});
-  if(!ok) return;
-  try{
-    const res=await api('/api/sales/prospects/auto-setup',{method:'POST',body:{}});
-    toast(`Auto-setup done · updated ${res.updated||0} / ${res.total||0}`);
-  }catch(e){ toast(e.message,true); }
-});
-$('backfillDuePlus3Btn')&&$('backfillDuePlus3Btn').addEventListener('click',async()=>{
-  const ok=await uiConfirm({
-    title:'Move due Contacted → +3?',
-    message:'Sets follow_up_kind=plus3 and Pipeline Follow-up +3 for Contacted leads that are already due (or 3+ days since last send). Also seeds missing Day 3 / Day 7 follow-up templates. Skips +7 and ladder-complete.',
-    confirmLabel:'Move to +3',
-  });
-  if(!ok) return;
-  try{
-    const res=await api('/api/sales/prospects/backfill-due-plus3',{method:'POST',body:{}});
-    const tpl=(res.templates&&res.templates.ladder_templates_created)||0;
-    toast(`Due → +3 · kind ${res.kind_updated||0} · promoted ${res.promoted_follow_up_3||0} · templates +${tpl}`);
-    if(typeof loadContactQueue==='function') loadContactQueue({keepTab:true, force:true}).catch(()=>{});
-    if(typeof refreshPipelineAfterQueueMove==='function') refreshPipelineAfterQueueMove();
-  }catch(e){ toast(e.message,true); }
-});
-$('normalizeCurrencyBtn')&&$('normalizeCurrencyBtn').addEventListener('click',async()=>{
-  const from=(($('currencyNormalizeFrom')&&$('currencyNormalizeFrom').value)||'AUD').toUpperCase();
-  const to=(($('currencyNormalizeTo')&&$('currencyNormalizeTo').value)||'USD').toUpperCase();
-  if(from===to){ toast('From and To are the same',true); return; }
-  const fromLabel=from==='ALL'?'all currencies':(from+' / blank');
-  const ok=await uiConfirm({
-    title:`Convert ${fromLabel} → ${to}?`,
-    message:from==='ALL'
-      ?`Sets every prospect not already on ${to} to ${to}. You can still change any lead later in Sales → Currency.`
-      :`Updates prospects on ${from} (and blank) to ${to}. Other currencies are left alone. Change a lead later in Sales → Currency.`,
-    confirmLabel:`Convert → ${to}`
-  });
-  if(!ok) return;
-  try{
-    const qs=new URLSearchParams({from_currency:from, to_currency:to});
-    const res=await api('/api/sales/prospects/normalize-currency?'+qs.toString(),{method:'POST',body:{}});
-    toast(`Currency updated · ${res.updated||0} → ${res.to_currency||to} · ${res.kept||0} kept · ${res.total||0} total`);
-    if(appPanel==='prospects') loadProspects().catch(()=>{});
-  }catch(e){ toast(e.message,true); }
-});
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible') showComposeConfirmReturn();
 });

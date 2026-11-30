@@ -687,6 +687,7 @@
                 <div>
                   <strong>Prospect auto-setup</strong>
                   <p class="hint">Assign product line, currency, stage, and follow-up tasks when missing.</p>
+                  <p class="settings-ops-status" id="autoSetupProspectsStatus" hidden aria-live="polite"></p>
                 </div>
                 <button type="button" class="primary" id="autoSetupProspectsBtn">Run auto-setup</button>
               </div>
@@ -694,6 +695,7 @@
                 <div>
                   <strong>Legacy Contacted → +3</strong>
                   <p class="hint">Move already-due Contacted cards into Follow-up +3 and seed Day 3 / Day 7 templates.</p>
+                  <p class="settings-ops-status" id="backfillDuePlus3Status" hidden aria-live="polite"></p>
                 </div>
                 <button type="button" class="primary" id="backfillDuePlus3Btn">Move due → +3</button>
               </div>
@@ -701,6 +703,7 @@
                 <div>
                   <strong>+7 without +3 send → +3</strong>
                   <p class="hint">If Follow-up +7 never had a +3 confirm-sent, move those leads back to Follow-up +3. Leaves real +7 and ladder-complete alone.</p>
+                  <p class="settings-ops-status" id="demotePlus7MissingPlus3Status" hidden aria-live="polite"></p>
                 </div>
                 <button type="button" class="primary" id="demotePlus7MissingPlus3Btn">Fix +7 → +3</button>
               </div>
@@ -708,12 +711,14 @@
                 <div>
                   <strong>Backfill +3 / +7 sent flags</strong>
                   <p class="hint">For leads that already sent Follow-up +3 or +7 before flags existed — checks ladder kind / activity and sets <code>follow_up_3_sent</code> / <code>follow_up_7_sent</code>. Never clears a flag.</p>
+                  <p class="settings-ops-status" id="backfillFollowUpSentFlagsStatus" hidden aria-live="polite"></p>
                 </div>
                 <button type="button" class="primary" id="backfillFollowUpSentFlagsBtn">Update sent flags</button>
               </div>
               <div class="settings-ops-block">
                 <strong>Currency</strong>
                 <p class="hint">Default for new prospects is <strong>USD</strong>. Bulk-convert source → target. Per-prospect overrides stay on the drawer Sales tab.</p>
+                <p class="settings-ops-status" id="normalizeCurrencyStatus" hidden aria-live="polite"></p>
                 <div class="settings-fields-2">
                   <div class="field">
                     <label for="currencyNormalizeFrom">From</label>

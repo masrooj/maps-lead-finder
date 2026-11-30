@@ -960,6 +960,14 @@ body:not(.authed) .wrap{
 .settings-ops-row:last-child{border-bottom:0;padding-bottom:0}
 .settings-ops-row strong,.settings-ops-block strong{display:block;font-size:13px;color:var(--text)}
 .settings-ops-row .hint,.settings-ops-block .hint{margin:4px 0 0}
+.settings-ops-status{
+  margin:8px 0 0;font-size:12px;line-height:1.4;color:var(--muted);
+}
+.settings-ops-status[data-state="running"]{color:var(--accent)}
+.settings-ops-status[data-state="done"]{color:var(--ok, #1a7f37)}
+.settings-ops-status[data-state="error"]{color:var(--danger, #b42318)}
+.settings-ops-row button.primary:disabled,
+.settings-ops-block button.primary:disabled{opacity:.65;cursor:wait}
 .settings-ops-block{display:flex;flex-direction:column;gap:10px;padding-top:4px}
 .settings-signature{min-height:96px;width:100%;resize:vertical}
 .settings-preview-label{margin:0}

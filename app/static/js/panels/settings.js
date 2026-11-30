@@ -26,6 +26,56 @@ function settingTruthy(raw) {
   return v === '1' || v === 'true' || v === 'yes' || v === 'on';
 }
 
+/** Show Running / Completed / Failed under a Data tools control. */
+function setOpsStatus(statusEl, state, message) {
+  if (!statusEl) return;
+  const text = String(message || '').trim();
+  if (!text) {
+    statusEl.hidden = true;
+    statusEl.textContent = '';
+    statusEl.removeAttribute('data-state');
+    return;
+  }
+  statusEl.hidden = false;
+  statusEl.dataset.state = state || '';
+  statusEl.textContent = text;
+}
+
+/**
+ * Confirm → disable button → show Running → run → Completed/Failed.
+ * @param {{btn: HTMLElement|null, status: HTMLElement|null, confirm: object, run: () => Promise<string>, idleLabel?: string, runningLabel?: string}} opts
+ */
+async function runDataTool(opts) {
+  const btn = opts.btn;
+  const status = opts.status;
+  const idleLabel = opts.idleLabel || (btn && btn.textContent) || 'Run';
+  const runningLabel = opts.runningLabel || 'Running…';
+  if (btn && btn.disabled) return;
+  const ok = await uiConfirm(opts.confirm);
+  if (!ok) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    btn.textContent = runningLabel;
+  }
+  setOpsStatus(status, 'running', 'Running… please wait');
+  try {
+    const doneMsg = await opts.run();
+    setOpsStatus(status, 'done', doneMsg || 'Completed');
+    toast(doneMsg || 'Completed');
+  } catch (e) {
+    const err = (e && e.message) || 'Request failed';
+    setOpsStatus(status, 'error', `Failed · ${err}`);
+    toast(err, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+      btn.textContent = idleLabel;
+    }
+  }
+}
+
 export function paintScanBookingLimitFields(settings) {
   const s = settings || {};
   const lim = parseInt(s.scan_booking_limit, 10);
@@ -176,43 +226,120 @@ function wireSettingsOnce() {
     }
   });
 
-  $('demotePlus7MissingPlus3Btn') && $('demotePlus7MissingPlus3Btn').addEventListener('click', async () => {
-    const ok = await uiConfirm({
-      title: 'Fix +7 without +3 send?',
-      message:
-        'Finds Follow-up +7 leads with no +3 confirm-sent evidence and moves them back to Follow-up +3. Legitimate +7 (after +3 send) and ladder-complete are skipped.',
-      confirmLabel: 'Fix +7 → +3',
-    });
-    if (!ok) return;
-    try {
-      const res = await api('/api/sales/prospects/demote-plus7-missing-plus3', { method: 'POST', body: {} });
-      toast(`+7 → +3 · demoted ${res.demoted_to_plus3 || 0} · kept ${res.skipped_has_plus3_send || 0}`);
-      refreshRegisteredPanel('contactQueue').catch(() => {});
-      refreshRegisteredPanel('pipeline').catch(() => {});
-    } catch (e) {
-      toast(e.message, true);
-    }
-  });
+  $('autoSetupProspectsBtn') &&
+    $('autoSetupProspectsBtn').addEventListener('click', () =>
+      runDataTool({
+        btn: $('autoSetupProspectsBtn'),
+        status: $('autoSetupProspectsStatus'),
+        idleLabel: 'Run auto-setup',
+        confirm: {
+          title: 'Auto-setup all prospects?',
+          message:
+            'Backfills product line, currency, pipeline stage, and follow-up tasks for leads missing Sales OS fields.',
+          confirmLabel: 'Run auto-setup',
+        },
+        run: async () => {
+          const res = await api('/api/sales/prospects/auto-setup', { method: 'POST', body: {} });
+          return `Completed · updated ${res.updated || 0} / ${res.total || 0}`;
+        },
+      }),
+    );
 
-  $('backfillFollowUpSentFlagsBtn') && $('backfillFollowUpSentFlagsBtn').addEventListener('click', async () => {
-    const ok = await uiConfirm({
-      title: 'Update +3 / +7 sent flags?',
-      message:
-        'Checks contacted leads for existing +3 / +7 send evidence (ladder kind, activities) and sets the sent flags. Already-true flags are left alone.',
-      confirmLabel: 'Update sent flags',
-    });
-    if (!ok) return;
-    try {
-      const res = await api('/api/sales/prospects/backfill-follow-up-sent-flags', { method: 'POST', body: {} });
-      toast(
-        `Sent flags · +3 set ${res.set_follow_up_3_sent || 0} · +7 set ${res.set_follow_up_7_sent || 0} · unchanged ${res.skipped_unchanged || 0}`,
-      );
-      refreshRegisteredPanel('contactQueue').catch(() => {});
-    } catch (e) {
-      toast(e.message, true);
-    }
-  });
+  $('backfillDuePlus3Btn') &&
+    $('backfillDuePlus3Btn').addEventListener('click', () =>
+      runDataTool({
+        btn: $('backfillDuePlus3Btn'),
+        status: $('backfillDuePlus3Status'),
+        idleLabel: 'Move due → +3',
+        confirm: {
+          title: 'Move due Contacted → +3?',
+          message:
+            'Sets follow_up_kind=plus3 and Pipeline Follow-up +3 for Contacted leads that are already due (or 3+ days since last send). Also seeds missing Day 3 / Day 7 follow-up templates. Skips +7 and ladder-complete.',
+          confirmLabel: 'Move to +3',
+        },
+        run: async () => {
+          const res = await api('/api/sales/prospects/backfill-due-plus3', { method: 'POST', body: {} });
+          const tpl = (res.templates && res.templates.ladder_templates_created) || 0;
+          refreshRegisteredPanel('contactQueue').catch(() => {});
+          refreshRegisteredPanel('pipeline').catch(() => {});
+          return `Completed · kind ${res.kind_updated || 0} · promoted ${res.promoted_follow_up_3 || 0} · templates +${tpl}`;
+        },
+      }),
+    );
 
+  $('demotePlus7MissingPlus3Btn') &&
+    $('demotePlus7MissingPlus3Btn').addEventListener('click', () =>
+      runDataTool({
+        btn: $('demotePlus7MissingPlus3Btn'),
+        status: $('demotePlus7MissingPlus3Status'),
+        idleLabel: 'Fix +7 → +3',
+        confirm: {
+          title: 'Fix +7 without +3 send?',
+          message:
+            'Finds Follow-up +7 leads with no +3 confirm-sent evidence and moves them back to Follow-up +3. Legitimate +7 (after +3 send) and ladder-complete are skipped.',
+          confirmLabel: 'Fix +7 → +3',
+        },
+        run: async () => {
+          const res = await api('/api/sales/prospects/demote-plus7-missing-plus3', { method: 'POST', body: {} });
+          refreshRegisteredPanel('contactQueue').catch(() => {});
+          refreshRegisteredPanel('pipeline').catch(() => {});
+          return `Completed · demoted ${res.demoted_to_plus3 || 0} · kept ${res.skipped_has_plus3_send || 0}`;
+        },
+      }),
+    );
+
+  $('backfillFollowUpSentFlagsBtn') &&
+    $('backfillFollowUpSentFlagsBtn').addEventListener('click', () =>
+      runDataTool({
+        btn: $('backfillFollowUpSentFlagsBtn'),
+        status: $('backfillFollowUpSentFlagsStatus'),
+        idleLabel: 'Update sent flags',
+        confirm: {
+          title: 'Update +3 / +7 sent flags?',
+          message:
+            'Checks contacted leads for existing +3 / +7 send evidence (ladder kind, activities) and sets the sent flags. Already-true flags are left alone.',
+          confirmLabel: 'Update sent flags',
+        },
+        run: async () => {
+          const res = await api('/api/sales/prospects/backfill-follow-up-sent-flags', { method: 'POST', body: {} });
+          refreshRegisteredPanel('contactQueue').catch(() => {});
+          return `Completed · +3 set ${res.set_follow_up_3_sent || 0} · +7 set ${res.set_follow_up_7_sent || 0} · unchanged ${res.skipped_unchanged || 0}`;
+        },
+      }),
+    );
+
+  $('normalizeCurrencyBtn') &&
+    $('normalizeCurrencyBtn').addEventListener('click', async () => {
+      const from = (($('currencyNormalizeFrom') && $('currencyNormalizeFrom').value) || 'AUD').toUpperCase();
+      const to = (($('currencyNormalizeTo') && $('currencyNormalizeTo').value) || 'USD').toUpperCase();
+      if (from === to) {
+        toast('From and To are the same', true);
+        return;
+      }
+      const fromLabel = from === 'ALL' ? 'all currencies' : `${from} / blank`;
+      await runDataTool({
+        btn: $('normalizeCurrencyBtn'),
+        status: $('normalizeCurrencyStatus'),
+        idleLabel: 'Bulk convert currencies',
+        confirm: {
+          title: `Convert ${fromLabel} → ${to}?`,
+          message:
+            from === 'ALL'
+              ? `Sets every prospect not already on ${to} to ${to}. You can still change any lead later in Sales → Currency.`
+              : `Updates prospects on ${from} (and blank) to ${to}. Other currencies are left alone. Change a lead later in Sales → Currency.`,
+          confirmLabel: `Convert → ${to}`,
+        },
+        run: async () => {
+          const qs = new URLSearchParams({ from_currency: from, to_currency: to });
+          const res = await api(`/api/sales/prospects/normalize-currency?${qs.toString()}`, {
+            method: 'POST',
+            body: {},
+          });
+          if (typeof B.loadProspects === 'function') B.loadProspects().catch(() => {});
+          return `Completed · ${res.updated || 0} → ${res.to_currency || to} · ${res.kept || 0} kept · ${res.total || 0} total`;
+        },
+      });
+    });
   $('saveFollowUpReminders') && $('saveFollowUpReminders').addEventListener('click', async () => {
     try {
       const emailOn = !!($('followUpEmailReminders') && $('followUpEmailReminders').checked);
